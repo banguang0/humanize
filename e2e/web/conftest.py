@@ -52,3 +52,8 @@ def loops(_humanize_home: None) -> None:
         ignore=shutil.ignore_patterns("__pycache__"),
         dirs_exist_ok=True,
     )
+
+
+@pytest.fixture(autouse=True)
+def _loops_installed(_humanize_home: None) -> None:
+    """Overrides `e2e`'s: nothing is fetched here; a test that runs a flow asks for `loops`."""
