@@ -1,6 +1,9 @@
 name: visual-evidence
 
 on:
+  push:
+    branches:
+      - visual-evidence
   workflow_dispatch:
 
 permissions:
