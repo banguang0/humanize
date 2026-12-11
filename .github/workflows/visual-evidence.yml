@@ -1,0 +1,35 @@
+name: visual-evidence
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VISUAL_EVIDENCE_DIR: ${{ github.workspace }}/visual-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync
+      - name: Install browsers
+        run: uv run playwright install --with-deps chromium webkit
+      - name: Capture screenshots
+        run: |
+          mkdir -p visual-evidence
+          uv run pytest e2e/web/test_visual_evidence.py -q \
+            --junitxml=visual-evidence/junit.xml
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-evidence
+          path: visual-evidence/
+          if-no-files-found: warn
