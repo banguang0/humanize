@@ -279,6 +279,29 @@ def test_lift_click_is_eaten_then_the_tap_is_the_users(
         page.wait_for_timeout(800)
 
 
+def test_a_real_touch_hold_keeps_the_menu_open(project: Path, engine: str) -> None:
+    if engine != "chromium":
+        pytest.skip("CDP touch input is Chromium's")
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "08-real-touch-hold")
+    ) as page:
+        point = _touch_point(_folder(page, project))
+        driver = page.context.new_cdp_session(page)
+        driver.send(
+            "Input.dispatchTouchEvent",
+            {"type": "touchStart", "touchPoints": [{"x": point["x"], "y": point["y"]}]},
+        )
+        menu = page.locator(".popover.context")
+        page.wait_for_timeout(2500)
+        expect(menu).to_be_visible()
+        driver.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(400)
+        expect(menu).to_be_visible()
+        _caption(page, f"{engine}: a real touch held 2.5 s -> the menu stays, lifted or not")
+        _shot(page, engine, "09-real-touch-hold")
+        page.wait_for_timeout(500)
+
+
 def test_320_pixel_menu_fits(project: Path, engine: str) -> None:
     with served() as site, recorded(
         site,
