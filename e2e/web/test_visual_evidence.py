@@ -29,6 +29,11 @@ pytestmark = [
 SHOTS = Path(os.environ.get("VISUAL_EVIDENCE_DIR", "visual-evidence"))
 
 
+@pytest.fixture(autouse=True)
+def _loops_installed() -> None:
+    """Overrides `e2e`'s: these cases install no flows, so nothing is fetched."""
+
+
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asking: None) -> Path:
     """The stand-in `claude` alone on PATH, a home of its own with folders in it, a project."""
