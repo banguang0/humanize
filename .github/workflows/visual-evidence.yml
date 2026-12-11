@@ -27,7 +27,7 @@ jobs:
       - name: Capture screenshots
         run: |
           mkdir -p visual-evidence
-          uv run pytest e2e/web/test_visual_evidence.py -q \
+          uv run pytest e2e/web/test_visual_evidence.py -q -n0 \
             --junitxml=visual-evidence/junit.xml
       - name: Upload screenshots
         if: always()
