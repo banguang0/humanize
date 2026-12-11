@@ -117,7 +117,10 @@ def recorded(
         )
         try:
             page.goto(site.address)
-            page.wait_for_selector("[data-hmz=sidebar] .brand")
+            page.wait_for_selector(
+                "[data-hmz=sidebar] .brand",
+                state="visible" if width >= 860 else "attached",
+            )
             page.wait_for_selector("[data-hmz=page]:not([aria-busy])", state="attached")
             yield page
             assert not failed, f"the page went wrong: {failed}"
