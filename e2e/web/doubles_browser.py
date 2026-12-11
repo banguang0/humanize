@@ -138,7 +138,10 @@ def opened(
                 ),
             )
             page.goto(site.address)
-            page.wait_for_selector("[data-hmz=sidebar] .brand")
+            page.wait_for_selector(
+                "[data-hmz=sidebar] .brand",
+                state="visible" if width >= 860 else "attached",
+            )
             _drawn(page)
             yield page
             assert not failed, f"the page went wrong: {failed}"
