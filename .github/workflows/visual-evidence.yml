@@ -29,6 +29,10 @@ jobs:
           mkdir -p visual-evidence
           uv run pytest e2e/web/test_visual_evidence.py -q -n0 \
             --junitxml=visual-evidence/junit.xml
+      - name: Run the PR's pointer file
+        run: |
+          uv run pytest e2e/web/test_web_pointer.py -q \
+            --junitxml=visual-evidence/pointer-junit.xml
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
