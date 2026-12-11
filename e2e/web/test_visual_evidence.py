@@ -7,20 +7,22 @@ finger is. The assertions are the ones the real cases already make.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from playwright.sync_api import Browser, expect
+from playwright.sync_api import expect
 
-from e2e.web.doubles_browser import ENGINES, go, opened
+from e2e.web.doubles_browser import ENGINES, go
 from tests.integration.doubles_core import install
-from tests.integration.doubles_web import served
+from tests.integration.doubles_web import PATIENCE, served
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from playwright.sync_api import Locator, Page
 
 pytestmark = [
@@ -30,6 +32,7 @@ pytestmark = [
 
 SHOTS = Path(os.environ.get("VISUAL_EVIDENCE_DIR", "visual-evidence"))
 VIDEO_DIR = SHOTS / "videos"
+_REAL_HOME = str(Path.home())
 
 
 @pytest.fixture(autouse=True)
@@ -63,40 +66,72 @@ _TOUCH_DOT = """(() => {
     }
 })()"""
 
-_new_context = Browser.new_context
+
+@contextlib.contextmanager
+def recorded(
+    site,
+    *,
+    engine: str,
+    dest: Path,
+    touch: bool = False,
+    width: int = 1280,
+    height: int = 860,
+) -> Generator[Page]:
+    """The page as `opened` draws it, its screen recorded to `dest`, and the touch dot."""
+    from playwright.sync_api import sync_playwright
+
+    expect.set_options(timeout=PATIENCE * 1000)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as driving:
+        kind = driving.webkit if engine == "webkit" else driving.chromium
+        browser = kind.launch(env={**os.environ, "HOME": _REAL_HOME})
+        context = browser.new_context(
+            viewport={"width": width, "height": height},
+            color_scheme="light",
+            locale="en-US",
+            has_touch=touch,
+            is_mobile=touch,
+            record_video_dir=str(VIDEO_DIR),
+        )
+        context.set_default_timeout(PATIENCE * 1000)
+        context.add_init_script(_TOUCH_DOT)
+        page = context.new_page()
+        video = page.video
+        failed: list[str] = []
+        page.on(
+            "pageerror",
+            lambda error: (
+                failed.append(str(error))
+                if not str(error).startswith("ResizeObserver loop")
+                else None
+            ),
+        )
+        page.on(
+            "console",
+            lambda said: (
+                failed.append(said.text)
+                if said.type == "error"
+                and not re.search(r"status of (4\d\d|50[23])", said.text)
+                else None
+            ),
+        )
+        try:
+            page.goto(site.address)
+            page.wait_for_selector("[data-hmz=sidebar] .brand")
+            page.wait_for_selector("[data-hmz=page]:not([aria-busy])", state="attached")
+            yield page
+            assert not failed, f"the page went wrong: {failed}"
+        finally:
+            context.close()
+            if video is not None:
+                video.save_as(str(dest))
+            browser.close()
 
 
-def _recorded(self, **kwargs):
-    """A context that records its screen and draws the finger where it touches."""
-    kwargs["record_video_dir"] = str(VIDEO_DIR)
-    context = _new_context(self, **kwargs)
-    context.add_init_script(_TOUCH_DOT)
-    return context
-
-
-Browser.new_context = _recorded
-
-
-def _videos() -> set[Path]:
-    VIDEO_DIR.mkdir(parents=True, exist_ok=True)
-    return set(VIDEO_DIR.glob("*.webm"))
-
-
-def _keep(before: set[Path], engine: str, name: str) -> None:
-    """Waits for the context's video to be written, and gives it a name."""
-    dest = VIDEO_DIR / f"{engine}-{name}.webm"
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        new = _videos() - before
-        if new:
-            src = max(new, key=lambda one: one.stat().st_mtime)
-            size = src.stat().st_size
-            time.sleep(0.6)
-            if src.exists() and src.stat().st_size == size:
-                src.replace(dest)
-                return
-        time.sleep(0.2)
-    raise AssertionError(f"no video was written for {engine} {name}")
+def _folder(page: Page, project: Path) -> Locator:
+    return page.locator(
+        f"[data-hmz=workspace][data-path='{project.resolve()}'] .side-folder"
+    )
 
 
 @pytest.fixture
@@ -108,12 +143,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asking: None) -> Pa
     (home / ".ssh").mkdir()
     (home / ".ssh" / "id_ed25519").write_text("not a key\n")
     return at
-
-
-def _folder(page: Page, project: Path) -> Locator:
-    return page.locator(
-        f"[data-hmz=workspace][data-path='{project.resolve()}'] .side-folder"
-    )
 
 
 def _touch_point(target: Locator) -> dict[str, float]:
@@ -171,9 +200,14 @@ _ITEM_CLICK = """() => {
 }"""
 
 
+def _dest(engine: str, name: str) -> Path:
+    return VIDEO_DIR / f"{engine}-{name}.webm"
+
+
 def test_long_press_opens_the_same_menu(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "01-long-press-menu")
+    ) as page:
         menu = page.locator(".popover.context")
         _long_press(page, _folder(page, project))
         expect(menu).to_be_visible()
@@ -181,12 +215,12 @@ def test_long_press_opens_the_same_menu(project: Path, engine: str) -> None:
         _caption(page, f"{engine}: hold 550 ms -> the same menu a right click opens")
         _shot(page, engine, "01-long-press-menu")
         page.wait_for_timeout(800)
-    _keep(before, engine, "01-long-press-menu")
 
 
 def test_move_cancels(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "02-move-cancelled")
+    ) as page:
         folder = _folder(page, project)
         point = _touch_point(folder)
         _touch(folder, "pointerdown", point, 1)
@@ -198,12 +232,12 @@ def test_move_cancels(project: Path, engine: str) -> None:
         _shot(page, engine, "02-move-cancelled")
         page.wait_for_timeout(600)
         _touch(folder, "pointerup", point, 0)
-    _keep(before, engine, "02-move-cancelled")
 
 
 def test_scroll_cancels(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "03-scroll-cancelled")
+    ) as page:
         folder = _folder(page, project)
         point = _touch_point(folder)
         _touch(folder, "pointerdown", point, 1)
@@ -215,14 +249,14 @@ def test_scroll_cancels(project: Path, engine: str) -> None:
         _shot(page, engine, "03-scroll-cancelled")
         page.wait_for_timeout(600)
         _touch(folder, "pointerup", point, 0)
-    _keep(before, engine, "03-scroll-cancelled")
 
 
 def test_lift_click_is_eaten_then_the_tap_is_the_users(
     project: Path, engine: str
 ) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "04-lift-click")
+    ) as page:
         folder = _folder(page, project)
         point = _touch_point(folder)
         _touch(folder, "pointerdown", point, 1)
@@ -240,14 +274,18 @@ def test_lift_click_is_eaten_then_the_tap_is_the_users(
         _caption(page, f"{engine}: a tap 300 ms after the lift chooses the item")
         _shot(page, engine, "05-tap-after-300ms-closes")
         page.wait_for_timeout(800)
-    _keep(before, engine, "04-lift-click")
 
 
 def test_320_pixel_menu_fits(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site,
+        engine=engine,
+        touch=True,
+        width=320,
+        height=568,
+        dest=_dest(engine, "05-320px-menu"),
+    ) as page:
         go(page, "/new?flow=chat")
-        page.set_viewport_size({"width": 320, "height": 568})
         page.locator(".bar-side").click()
         expect(page.locator(".app")).to_have_class(re.compile(r"\bside-open\b"))
         page.wait_for_timeout(250)
@@ -261,24 +299,24 @@ def test_320_pixel_menu_fits(project: Path, engine: str) -> None:
         _caption(page, f"{engine}: 320 px window -> the menu is drawn whole")
         _shot(page, engine, "06-320px-menu")
         page.wait_for_timeout(800)
-    _keep(before, engine, "05-320px-menu")
 
 
 def test_desktop_right_click_unchanged(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine) as page:
+    with served() as site, recorded(
+        site, engine=engine, dest=_dest(engine, "06-desktop-right-click")
+    ) as page:
         _folder(page, project).click(button="right")
         menu = page.locator(".popover.context")
         expect(menu).to_be_visible()
         _caption(page, f"{engine}: desktop right click -> the menu, unchanged")
         _shot(page, engine, "07-desktop-right-click-menu")
         page.wait_for_timeout(800)
-    _keep(before, engine, "06-desktop-right-click")
 
 
 def test_text_area_keeps_the_browsers_own_menu(project: Path, engine: str) -> None:
-    before = _videos()
-    with served() as site, opened(site, engine=engine, touch=True) as page:
+    with served() as site, recorded(
+        site, engine=engine, touch=True, dest=_dest(engine, "07-text-area")
+    ) as page:
         go(page, "/new?flow=chat")
         composer = page.locator("[data-hmz=composer-text]")
         _long_press(page, composer)
@@ -290,4 +328,3 @@ def test_text_area_keeps_the_browsers_own_menu(project: Path, engine: str) -> No
         )
         _shot(page, engine, "08-text-area-no-custom-menu")
         page.wait_for_timeout(800)
-    _keep(before, engine, "07-text-area")
